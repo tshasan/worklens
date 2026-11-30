@@ -203,6 +203,7 @@ fn push_link(out: &mut Vec<ItemAction>, label: String, url: String) {
 }
 
 enum ActionKind {
+    Section(usize),
     Open(String),
     CopyBrief,
     CopyId,
@@ -281,6 +282,7 @@ pub struct App {
     pub snooze_text: String,
     snooze_for: Option<EntryKey>,
     snooze_via: Via,
+    snooze_deadline: Option<Timestamp>,
     pub busy: Option<String>,
     pub error: Option<String>,
     pub action_error: Option<String>,
@@ -333,6 +335,7 @@ impl App {
             snooze_text: String::new(),
             snooze_for: None,
             snooze_via: Via::Key,
+            snooze_deadline: None,
             busy: None,
             error: None,
             action_error: None,
@@ -363,7 +366,7 @@ impl App {
 
     pub fn start(&mut self, now: Timestamp) -> Vec<Effect> {
         let Some(max) = self.opts.cache_minutes else { return Vec::new() };
-        let stale = self.snapshot.as_ref().is_none_or(|s| minutes_between(s.raw.fetched_at, now) >= max);
+        let stale = max == 0.0 || self.snapshot.as_ref().is_none_or(|s| minutes_between(s.raw.fetched_at, now) >= max);
         if stale { self.begin_refresh(now) } else { Vec::new() }
     }
 
@@ -433,7 +436,7 @@ impl App {
         if self.marks.last_look.is_none() && self.marks.items.is_empty() {
             marks::mark_all_seen(&mut self.marks, &s, now);
         }
-        marks::apply(&mut s, &self.marks, now);
+        self.snooze_deadline = apply_marks(&mut s, &self.marks, now);
         if !self.pressed {
             self.since = self.marks.last_look.map(|at| (at, timeline::since(&s)));
         }
@@ -467,10 +470,23 @@ impl App {
 
     fn marks_changed(&mut self, now: Timestamp) -> Vec<Effect> {
         if let Some(s) = self.snapshot.as_mut() {
-            marks::apply(s, &self.marks, now);
+            self.snooze_deadline = apply_marks(s, &self.marks, now);
         }
         self.refresh_rows();
         vec![Effect::SaveMarks]
+    }
+
+    fn expire_snoozes(&mut self, now: Timestamp) {
+        let Some(s) = self.snapshot.as_mut() else { return };
+        self.snooze_deadline = s
+            .entries
+            .iter_mut()
+            .filter_map(|e| {
+                e.marks.expire_snooze(now);
+                e.marks.snoozed_until
+            })
+            .min();
+        self.refresh_rows();
     }
 
     fn seen_now(&self) -> Vec<EntryKey> {
@@ -534,13 +550,21 @@ impl App {
             }
             if let Some(b) = e.bug {
                 let bug = s.bug(b);
-                let _ = write!(hay, " {} {}", bug.component, bug.assigned_to);
+                let _ = write!(hay, " {} {} {}", bug.id, bug.component, bug.assigned_to);
             }
             for r in &e.revisions {
                 let _ = write!(hay, " {}", s.rev(*r).id);
             }
+            if let Some(review) = e.review.map(|r| s.rev(r)) {
+                let _ = write!(hay, " {} {}", review.id, review.title);
+            }
             hay = hay.to_lowercase();
             words.iter().all(|w| hay.contains(w.as_str()))
+        };
+        let waiting_order = |i: &EntryIdx| {
+            s.entry(*i)
+                .placement
+                .map(|p| (p.reason.facets().sorts_at_bottom, p.reason.facets().sorts_last))
         };
         for (n, section) in Section::ALL.iter().enumerate() {
             let mut count = 0;
@@ -560,6 +584,9 @@ impl App {
             self.counts[n] = count;
             self.totals[n] = total;
         }
+        if self.tab == Section::Waiting.index() {
+            self.rows.sort_by_key(waiting_order);
+        }
         let mut placed = vec![false; s.entries.len()];
         let mut count = 0;
         let mut total = 0;
@@ -578,6 +605,9 @@ impl App {
                 }
             }
             if self.rows.len() > start {
+                if group == Section::Waiting {
+                    self.rows[start..].sort_by_key(waiting_order);
+                }
                 self.groups.push((start, group));
             }
         }
@@ -740,7 +770,7 @@ impl App {
     fn rebuild_snapshot(&mut self, now: Timestamp) {
         let Some(old) = self.snapshot.take() else { return };
         let mut s = build_snapshot(old.raw, &self.cfg, now);
-        marks::apply(&mut s, &self.marks, now);
+        self.snooze_deadline = apply_marks(&mut s, &self.marks, now);
         self.snapshot = Some(s);
         self.refresh_rows();
     }
@@ -905,6 +935,10 @@ impl App {
             let key = l.url.rsplit('/').next().unwrap_or_default();
             push_link(&mut out, format!("Open {} {key} in Jira", l.label.to_lowercase()), l.url.clone());
         }
+        for (id, status) in worklens_core::stack::members(s, e) {
+            let status = status.map_or("status unknown", worklens_core::raw::RevStatus::as_str);
+            push_link(&mut out, format!("Open {id} in Phabricator · {status}"), rev_url(id));
+        }
         push(&mut out, Verb::Id, format!("Copy \"{}\"", s.id(e)), ActionKind::CopyId);
         match e.id {
             ItemId::Idea(i) => push(
@@ -1011,6 +1045,16 @@ impl App {
         let mut actions = self.actions();
         if let Some(g) = self.menu_group {
             actions.retain(|a| a.group == g);
+            let after_first = actions.len().min(1);
+            actions.splice(
+                after_first..after_first,
+                keys::section_jumps(g).map(|(key, label, tab)| ItemAction {
+                    group: g,
+                    key: Some(key),
+                    label: label.to_owned(),
+                    kind: ActionKind::Section(tab),
+                }),
+            );
         }
         actions
     }
@@ -1072,6 +1116,18 @@ impl App {
         Section::ALL.get(self.tab).map_or("all", |s| s.id())
     }
 
+    fn tab_change(&self, before: usize, now: Timestamp, via: Option<Via>, key: Option<String>) -> Vec<Effect> {
+        if self.tab == before {
+            return Vec::new();
+        }
+        vec![Effect::RecordUsage(usage::Event {
+            tab: Some(self.tab_name().to_owned()),
+            via,
+            key,
+            ..usage::Event::new(now, usage::Kind::Tab)
+        })]
+    }
+
     fn usage_on_selected(&self, kind: usage::Kind, now: Timestamp) -> Option<usage::Event> {
         let (s, e) = self.snapshot.as_ref().zip(self.selected())?;
         Some(usage::Event {
@@ -1083,6 +1139,13 @@ impl App {
     fn run_action(&mut self, action: ItemAction, via: Via, now: Timestamp) -> Vec<Effect> {
         let hidden = self.selected().and_then(|e| e.marks.hidden);
         let kind = match &action.kind {
+            ActionKind::Section(tab) => {
+                let before = self.tab;
+                if *tab != before {
+                    self.switch_tab(*tab);
+                }
+                return self.tab_change(before, now, Some(via), action.chord());
+            }
             ActionKind::Open(_) => Some(usage::Kind::Open),
             ActionKind::CopyBrief | ActionKind::CopyId | ActionKind::CopyReviewPrompt | ActionKind::FixDrift { .. } => {
                 Some(usage::Kind::Copy)
@@ -1117,6 +1180,7 @@ impl App {
         };
         let id = s.id(e).to_string();
         match action.kind {
+            ActionKind::Section(_) => unreachable!(),
             ActionKind::Open(url) => {
                 self.touch();
                 vec![Effect::Open(url)]
@@ -1307,6 +1371,11 @@ fn selected_in<'a>(snapshot: Option<&'a Snapshot>, rows: &[EntryIdx], cursor: us
     rows.get(cursor).map(|i| s.entry(*i))
 }
 
+fn apply_marks(snapshot: &mut Snapshot, marks: &Marks, now: Timestamp) -> Option<Timestamp> {
+    marks::apply(snapshot, marks, now);
+    snapshot.entries.iter().filter_map(|e| e.marks.snoozed_until).min()
+}
+
 fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
@@ -1397,6 +1466,10 @@ fn open_setup(app: &mut App) -> Vec<Effect> {
 
 fn on_tick(app: &mut App, now: Timestamp) -> Vec<Effect> {
     let mut changed = false;
+    if app.snooze_deadline.is_some_and(|until| until <= now) {
+        app.expire_snoozes(now);
+        changed = true;
+    }
     if app.busy.is_some() || app.checks_pending() {
         app.frame = app.frame.wrapping_add(1);
         changed = true;
@@ -1436,8 +1509,10 @@ fn on_tick(app: &mut App, now: Timestamp) -> Vec<Effect> {
         (_, Some(sel)) => app.resting = Some((sel, now)),
         (_, None) => app.resting = None,
     }
-    if let (Some(max), Some(started)) = (app.opts.cache_minutes, app.last_fetch_started)
-        && minutes_between(started, now) >= max
+    let last_refresh = app.last_fetch_started.max(app.snapshot.as_ref().map(|s| s.raw.fetched_at));
+    if let (Some(max), Some(last_refresh)) = (app.opts.cache_minutes, last_refresh)
+        && max > 0.0
+        && minutes_between(last_refresh, now) >= max
     {
         effects.extend(app.begin_refresh(now));
     }
@@ -1752,7 +1827,7 @@ fn on_list_key(app: &mut App, key: KeyEvent, now: Timestamp) -> Vec<Effect> {
         Action::Refresh => return app.begin_refresh(now),
         Action::Undo => return app.undo(now),
         Action::Menu if app.selected().is_some() => open_menu(app, None, Via::Menu),
-        Action::Prefix(group) if app.selected().is_some() => open_menu(app, Some(group), Via::Key),
+        Action::Prefix(group) if group == Group::Go || app.selected().is_some() => open_menu(app, Some(group), Via::Key),
         Action::Prefix(_) => app.dirty = false,
         Action::Open => {
             let url = app.snapshot.as_ref().zip(app.selected()).and_then(|(s, e)| {
@@ -1778,14 +1853,7 @@ fn on_list_key(app: &mut App, key: KeyEvent, now: Timestamp) -> Vec<Effect> {
         }
         Action::Menu => {}
     }
-    if app.tab != tab_before {
-        let event = usage::Event {
-            tab: Some(app.tab_name().to_owned()),
-            ..usage::Event::new(now, usage::Kind::Tab)
-        };
-        return vec![Effect::RecordUsage(event)];
-    }
-    Vec::new()
+    app.tab_change(tab_before, now, None, None)
 }
 
 #[cfg(test)]
@@ -2066,13 +2134,13 @@ mod tests {
     }
 
     #[test]
-    fn with_nothing_selected_space_g_and_y_open_nothing() {
+    fn with_nothing_selected_space_and_y_open_nothing() {
         let mut a = app();
         update(&mut a, key('/'), now());
         typed(&mut a, "nomatch");
         update(&mut a, code(KeyCode::Enter), now());
         assert!(a.selected().is_none());
-        for c in [' ', 'g', 'y'] {
+        for c in [' ', 'y'] {
             assert!(update(&mut a, key(c), now()).is_empty());
             assert_eq!(a.mode, Mode::List, "{c:?}");
         }
@@ -2819,6 +2887,39 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn gw_jumps_from_sprint_to_on_you_and_records_the_chord() {
+        let mut a = app();
+        a.switch_tab(Section::Sprint.index());
+        let effects = typed(&mut a, "gw");
+        assert_eq!(a.tab, Section::Waiting.index());
+        assert_eq!(a.mode, Mode::List);
+        let [Effect::RecordUsage(event)] = effects.as_slice() else {
+            panic!("{effects:?}")
+        };
+        assert_eq!(event.kind, usage::Kind::Tab);
+        assert_eq!(event.tab.as_deref(), Some("waiting"));
+        assert_eq!(event.key.as_deref(), Some("gw"));
+        assert!(typed(&mut a, "gw").is_empty());
+    }
+
+    #[test]
+    fn the_go_menu_can_jump_from_an_empty_section() {
+        let mut a = app();
+        a.switch_tab(Section::Drift.index());
+        a.filter = "nothing matches this".into();
+        a.refresh_rows();
+        assert!(a.selected().is_none());
+
+        update(&mut a, key('g'), now());
+        assert_eq!(a.mode, Mode::Menu);
+        assert_eq!(a.menu_actions()[0].label, "Go to On you");
+        update(&mut a, code(KeyCode::Enter), now());
+        assert_eq!(a.tab, Section::Waiting.index());
+        assert_eq!(a.filter, "nothing matches this");
+        assert!(a.selected().is_none());
     }
 
     #[test]

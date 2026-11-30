@@ -86,8 +86,8 @@ Section and detail tabs look the same:
   the actions popup, `Esc` backs out of a popup, prompt or filter. `Esc`
   never quits; `q` does.
 - `←` `→` switch sections, `Tab` switches detail tabs.
-- Item keys read verb then noun, as in vim. `g` goes: `gb` Bugzilla, `gj`
-  Jira, `gp` Phabricator, `gl` Lando, `gt` try push, `ga` landing push, `g1`
+- Keys read verb then noun, as in vim. `g` goes: `gw` On you, `gb` Bugzilla,
+  `gj` Jira, `gp` Phabricator, `gl` Lando, `gt` try push, `ga` landing push, `g1`
   and on for other links. `y` copies: `yy` the ID, `yb` the brief, `yr` the
   review prompt, `yf` the drift fix. `gg` and `G` go to the top and bottom.
 - Single letters act on the item: `d` done, `z` snooze, `c` coding agent,

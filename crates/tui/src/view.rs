@@ -904,7 +904,7 @@ fn draw_list(app: &App, f: &mut Frame<'_>, area: Rect) {
     let id_width = app
         .rows
         .iter()
-        .map(|i| s.id(s.entry(*i)).to_string().width())
+        .map(|i| row_id(s, s.entry(*i)).width())
         .max()
         .unwrap_or(7)
         .clamp(7, 16);
@@ -992,6 +992,17 @@ struct RowLook {
     branch: Option<bool>,
 }
 
+fn review_row(e: &Entry) -> Option<worklens_core::RevIdx> {
+    match e.placement?.reason {
+        Reason::ReviewRequested(r) | Reason::GroupReview(r) => Some(r),
+        _ => None,
+    }
+}
+
+fn row_id(s: &Snapshot, e: &Entry) -> String {
+    review_row(e).map_or_else(|| s.id(e).to_string(), |r| s.rev(r).id.to_string())
+}
+
 fn try_mark(t: Theme, s: &Snapshot, e: &Entry) -> Span<'static> {
     let state = present::try_revision(s, e).map(|r| s.try_state(r));
     match state {
@@ -1042,6 +1053,7 @@ fn row<'a>(app: &App, t: Theme, s: &'a Snapshot, e: &'a Entry, look: RowLook) ->
         },
         (None, Some(Reason::Sprint(_))) if wide => Cow::Owned(gloss(&s.tag(e).to_string()).to_owned()),
         (None, Some(Reason::Sprint(_))) => Cow::Owned(s.tag(e).to_string()),
+        (None, Some(Reason::ReviewRequested(_))) if wide => Cow::Borrowed("direct review"),
         (None, Some(reason)) if wide => Cow::Borrowed(reason.facets().gloss),
         (None, reason) => Cow::Borrowed(reason.map_or("", Reason::tag)),
     };
@@ -1095,9 +1107,15 @@ fn row<'a>(app: &App, t: Theme, s: &'a Snapshot, e: &'a Entry, look: RowLook) ->
             },
             fg(t.rule),
         ),
-        Span::styled(fit(&s.id(e).to_string(), id_width), fg(t.quiet)),
+        Span::styled(fit(&row_id(s, e), id_width), fg(t.quiet)),
         Span::raw(" "),
-        Span::styled(fit(s.title(e), width.saturating_sub(used)), title),
+        Span::styled(
+            fit(
+                review_row(e).map_or_else(|| s.title(e), |r| &s.rev(r).title),
+                width.saturating_sub(used),
+            ),
+            title,
+        ),
     ]);
     if !selected {
         return line;
@@ -1520,6 +1538,10 @@ fn overview<'a>(app: &App, s: &'a Snapshot, e: &'a Entry, width: usize) -> Vec<L
     }
     if let Some(place) = worklens_core::stack::position(s, e) {
         out.push(Line::raw(place));
+        for (id, status) in worklens_core::stack::members(s, e) {
+            let status = status.map_or("status unknown", RevStatus::as_str);
+            out.push(Line::from(t.quiet(format!("  {id} · {status}"))));
+        }
     }
     for d in worklens_core::dependencies::shown(s, e) {
         let owner = d.owner.as_deref().unwrap_or("owner unknown");
@@ -2001,10 +2023,12 @@ pub fn menu_scroll_max(app: &App, actions: &[crate::app::ItemAction]) -> u16 {
 
 fn draw_menu(app: &App, f: &mut Frame<'_>, area: Rect, actions: &[crate::app::ItemAction]) {
     f.render_widget(Clear, area);
-    let title = app.snapshot.as_ref().zip(app.selected()).map_or_else(String::new, |(s, e)| {
-        let what = app.menu_group.map_or("Actions", keys::Group::title);
-        format!(" {what} · {} ", s.id(e))
-    });
+    let what = app.menu_group.map_or("Actions", keys::Group::title);
+    let title = app
+        .snapshot
+        .as_ref()
+        .zip(app.selected())
+        .map_or_else(|| format!(" {what} "), |(s, e)| format!(" {what} · {} ", s.id(e)));
     let t = Theme::of(app.tone);
     let outer = block(t.accent).title(title).padding(Padding::horizontal(1));
     let inner = outer.inner(area);
@@ -2059,6 +2083,9 @@ fn item_help(app: &App, width: usize) -> Vec<Line<'static>> {
         for k in keys::ITEM_KEYS.iter().filter(|k| k.group == group) {
             lines.extend(table_row(&keys::chord(group, k.key), bold(), 3, k.help, fg(t.quiet), room));
         }
+        for (key, label, _) in keys::section_jumps(group) {
+            lines.extend(table_row(&keys::chord(group, key), bold(), 3, label, fg(t.quiet), room));
+        }
         lines
     };
     let left = rows(keys::Group::Go, go);
@@ -2067,7 +2094,7 @@ fn item_help(app: &App, width: usize) -> Vec<Line<'static>> {
     for (k, d) in app.custom_key_help() {
         right.extend(table_row(&k, bold(), 3, &d, fg(t.quiet), width - go));
     }
-    let mut out = vec![Line::styled("On the selected item", bold())];
+    let mut out = vec![Line::styled("Actions", bold())];
     for i in 0..left.len().max(right.len()) {
         let mut spans = left.get(i).map_or_else(Vec::new, |l| l.spans.clone());
         let used: usize = spans.iter().map(Span::width).sum();

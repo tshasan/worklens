@@ -83,7 +83,7 @@ the cache.
 ← →      switch section     d   done (u undoes)
 Tab      switch detail tab  z   snooze (u undoes)
 Enter    open the next step r   refresh
-g        go: gb Bugzilla, gj Jira, gp Phabricator, gt try
+g        go: gw On you, gb Bugzilla, gj Jira, gp Phabricator, gt try
 y        copy: yy ID, yb brief, yr review prompt
 Space    every key for the item
 ?        all keys           q   quit
@@ -97,6 +97,11 @@ popup or clears the filter and never quits; `q` quits.
 worklens opens on **All**: everything that needs you, each item once, grouped
 under the most urgent section it belongs to. The other tabs show one section
 each; Backlog and Landed live only in their tabs.
+
+In **On you**, personal review requests are marked `r?` and group requests
+`r?#`. The Overview lists known open stack revisions and their statuses,
+including revisions shown under a different section. Press `g` for links to
+the other revisions.
 
 From the shell:
 

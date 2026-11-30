@@ -1,5 +1,6 @@
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use worklens_core::rules;
+use worklens_core::section::Section;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -67,6 +68,7 @@ enum K {
     Code(KeyCode),
     Ctrl(char),
     Twice(char),
+    After(Group, char),
     Digit,
 }
 
@@ -193,6 +195,14 @@ pub const BINDINGS: &[Binding] = &[
         hint: Some("g go"),
         rank: 6,
         action: Action::Prefix(Group::Go),
+    },
+    Binding {
+        keys: &[K::After(Group::Go, 'w')],
+        label: "",
+        help: "Go to On you",
+        hint: None,
+        rank: 0,
+        action: Action::Section(Section::Waiting.index()),
     },
     Binding {
         keys: &[Char('y')],
@@ -399,6 +409,13 @@ pub fn action_for(key: KeyEvent) -> Option<Action> {
     })
 }
 
+pub fn section_jumps(group: Group) -> impl Iterator<Item = (char, &'static str, usize)> {
+    BINDINGS.iter().filter_map(move |b| match (b.keys, b.action) {
+        ([K::After(prefix, key)], Action::Section(tab)) if *prefix == group => Some((*key, b.help, tab)),
+        _ => None,
+    })
+}
+
 pub const SEP: &str = " · ";
 
 pub fn list_hints() -> String {
@@ -511,8 +528,16 @@ mod tests {
     }
 
     #[test]
-    fn no_two_item_keys_share_a_chord_and_prefixes_are_reserved() {
-        let chords: Vec<String> = ITEM_KEYS.iter().map(|k| chord(k.group, k.key)).collect();
+    fn no_two_keys_share_a_chord_and_prefixes_are_reserved() {
+        let chords: Vec<String> = ITEM_KEYS
+            .iter()
+            .map(|k| chord(k.group, k.key))
+            .chain(
+                Group::PREFIXED
+                    .into_iter()
+                    .flat_map(|group| section_jumps(group).map(move |(key, _, _)| chord(group, key))),
+            )
+            .collect();
         for (n, c) in chords.iter().enumerate() {
             assert!(!chords[n + 1..].contains(c), "{c} twice");
         }

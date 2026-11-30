@@ -143,7 +143,7 @@ impl Setting {
             Self::Telemetry => "metric definitions that name your bugs",
             Self::LandingChecks => "Treeherder results for your try pushes",
             Self::DriftDays => "how far back Team drift looks",
-            Self::CacheMinutes => "opening worklens refetches older data",
+            Self::CacheMinutes => "0 refreshes on open and on demand",
             Self::Theme => "auto asks the terminal for its background",
             Self::ShowHidden => "when worklens opens; Z toggles it",
             Self::Agent => "auto looks for claude, then codex",

@@ -168,8 +168,7 @@ with.
 
 ## State machine follow up
 
-Status: deferred at the user's request on November 6, 2026. Keep this work for
-later; it is not part of the current implementation assignment.
+Status: SM01–SM03 implemented. The rest of the state machine backlog is deferred.
 
 The [state machine reliability backlog](specs/state-machine-backlog.md)
 contains the code references, dependencies, reproduction requirements, and

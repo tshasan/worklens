@@ -129,7 +129,8 @@ pub struct Snapshot {
 pub fn build_snapshot(raw: Raw, cfg: &CoreConfig, now: Timestamp) -> Snapshot {
     let me = &raw.me;
     let phid = me.phid.as_deref();
-    let to_review: HashSet<RevId> = raw.to_review.iter().copied().chain(raw.group_review.keys().copied()).collect();
+    let direct_reviews: HashSet<RevId> = raw.to_review.iter().copied().collect();
+    let to_review: HashSet<RevId> = direct_reviews.iter().copied().chain(raw.group_review.keys().copied()).collect();
 
     let mut by_bug: HashMap<BugId, Vec<RevIdx>> = HashMap::with_capacity(raw.bug_revisions.len());
     let rev_idx: HashMap<RevId, RevIdx> = raw.revisions.iter().enumerate().map(|(i, r)| (r.id, RevIdx::new(i))).collect();
@@ -184,9 +185,12 @@ pub fn build_snapshot(raw: Raw, cfg: &CoreConfig, now: Timestamp) -> Snapshot {
             .iter()
             .position(|f| f.name == "needinfo" && f.status == "?" && f.requestee.as_deref() == Some(me.email.as_str()))
             .map(|p| u32::try_from(p).unwrap_or(u32::MAX));
-        e.review = by_bug
-            .get(&bug.id)
-            .and_then(|list| list.iter().copied().find(|r| to_review.contains(&raw.revisions[r.get()].id)));
+        e.review = by_bug.get(&bug.id).and_then(|list| {
+            list.iter()
+                .copied()
+                .find(|r| direct_reviews.contains(&raw.revisions[r.get()].id))
+                .or_else(|| list.iter().copied().find(|r| to_review.contains(&raw.revisions[r.get()].id)))
+        });
         e.revisions = revs_of_bug(bug.id);
         if with_jira && bug.assigned_to == me.email {
             statuses.clear();
@@ -250,6 +254,9 @@ pub fn build_snapshot(raw: Raw, cfg: &CoreConfig, now: Timestamp) -> Snapshot {
         let unsent = e.placement.is_some_and(|p| matches!(p.reason, Reason::NotUploaded(_)));
         (!only(Via::Landed) || kept || !e.drift.is_empty()) && (!only(Via::Local) || unsent || !e.drift.is_empty())
     });
+    if !to_review.is_empty() {
+        add_review_rows(&ctx, &to_review, &mut entries);
+    }
     let today = now.to_zoned(jiff::tz::TimeZone::UTC).date();
     if with_jira {
         for e in &mut entries {
@@ -360,6 +367,32 @@ pub fn build_snapshot(raw: Raw, cfg: &CoreConfig, now: Timestamp) -> Snapshot {
         sprint,
         syncs,
         has_whiteboard: cfg.whiteboard().is_some(),
+    }
+}
+
+fn add_review_rows(ctx: &Ctx<'_>, to_review: &HashSet<RevId>, entries: &mut Vec<Entry>) {
+    let mut shown: HashSet<RevId> = entries
+        .iter()
+        .filter_map(|e| match e.placement?.reason {
+            Reason::ReviewRequested(r) | Reason::GroupReview(r) => Some(ctx.raw.revisions[r.get()].id),
+            _ => None,
+        })
+        .collect();
+    for (i, r) in ctx.raw.revisions.iter().enumerate() {
+        if !to_review.contains(&r.id) || !shown.insert(r.id) {
+            continue;
+        }
+        let mut entry = Entry::new(ItemId::Rev(r.id));
+        let review = RevIdx::new(i);
+        entry.review = Some(review);
+        entry.bug = ctx
+            .raw
+            .bugs
+            .iter()
+            .position(|b| r.bug == Some(b.id) || ctx.raw.bug_revisions.get(&b.id).is_some_and(|ids| ids.contains(&r.id)))
+            .map(BugIdx::new);
+        entry.placement = Some(crate::rules::place_review(ctx, &entry, review));
+        entries.push(entry);
     }
 }
 
@@ -1001,7 +1034,7 @@ impl ReasonText<'_> {
             }
             Reason::ReviewRequested(r) => {
                 let rev = s.rev(r);
-                write!(f, "review requested on {}", rev.id)?;
+                write!(f, "review requested of you on {}", rev.id)?;
                 if let Some(author) = s.raw.users.get(&rev.author) {
                     write!(f, " by {author}")?;
                 }

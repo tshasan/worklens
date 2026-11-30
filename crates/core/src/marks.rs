@@ -69,6 +69,15 @@ impl MarkState {
         snoozed_until: None,
         is_new: false,
     };
+
+    pub fn expire_snooze(&mut self, now: Timestamp) {
+        if self.snoozed_until.is_some_and(|until| until <= now) {
+            self.snoozed_until = None;
+            if self.hidden == Some(Hidden::Snoozed) {
+                self.hidden = None;
+            }
+        }
+    }
 }
 
 #[derive(Debug, Default, PartialEq, Deserialize)]
@@ -375,12 +384,9 @@ fn state_and_changes(s: &Snapshot, e: &Entry, marks: &Marks, now: Timestamp) -> 
     let now_sig = Signature::of(s, e);
     let sig = now_sig.to_sig();
     let done = m.done.as_ref().is_some_and(|d| !changed_since(s, e, &d.sig, d.at, &sig));
-    let snooze = m
-        .snooze
-        .as_ref()
-        .filter(|z| !changed_since(s, e, &z.sig, z.at, &sig) && z.until.is_none_or(|u| u > now));
+    let snooze = m.snooze.as_ref().filter(|z| !changed_since(s, e, &z.sig, z.at, &sig));
     let seen = m.seen.as_ref().filter(|seen| changed_since(s, e, &seen.sig, seen.at, &sig));
-    let state = MarkState {
+    let mut state = MarkState {
         hidden: if done {
             Some(Hidden::Done)
         } else {
@@ -389,6 +395,7 @@ fn state_and_changes(s: &Snapshot, e: &Entry, marks: &Marks, now: Timestamp) -> 
         snoozed_until: snooze.and_then(|z| z.until),
         is_new: seen.is_some(),
     };
+    state.expire_snooze(now);
     let changes = seen.map_or_else(Vec::new, |seen| crate::changes::since_seen(s, e, seen, &now_sig));
     (state, changes)
 }

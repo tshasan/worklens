@@ -1,7 +1,7 @@
 #![cfg(unix)]
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
@@ -143,6 +143,51 @@ fn a_failed_setup_leaves_an_existing_config_as_it_was() {
     assert_ne!(code, 0, "{rest}");
     assert!(!rest.contains(TUI_STARTS), "the TUI must not start:\n{rest}");
     assert_eq!(fs::read_to_string(home.config_path()).unwrap(), before);
+}
+
+fn start_with_replay(home: &Home) -> Session {
+    home.write(".config/worklens.json", r#"{"email":"me@mozilla.com","landingChecks":false}"#);
+    let replay = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/replay/first_run");
+    let mut terminal = home.spawn_with(&["ui"], &[("WORKLENS_REPLAY", replay.to_str().unwrap())]);
+    terminal.get_process_mut().set_window_size(130, 40).unwrap();
+    terminal.expect("Remove or update metrics expiring").unwrap();
+    terminal
+}
+
+fn refresh_again(terminal: &mut Session, cache: &Path, previous: jiff::Timestamp) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while !worklens_store::read_raw(cache).is_ok_and(|raw| raw.fetched_at > previous) {
+        assert!(std::time::Instant::now() < deadline, "the next refresh never wrote the cache");
+        terminal.send("r").unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn completed_refresh_does_not_block_the_next_refresh() {
+    let home = Home::new("refresh-progress");
+    let mut terminal = start_with_replay(&home);
+    let cache = home.0.join(".cache/worklens/state.json");
+    let previous = worklens_store::read_raw(&cache).unwrap().fetched_at;
+    refresh_again(&mut terminal, &cache, previous);
+    terminal.send("q").unwrap();
+    assert_eq!(finish(&mut terminal).0, 0);
+}
+
+#[test]
+fn failed_refresh_does_not_block_the_next_refresh() {
+    let home = Home::new("failed-refresh-progress");
+    let mut terminal = start_with_replay(&home);
+    let cache = home.0.join(".cache/worklens/state.json");
+    let previous = worklens_store::read_raw(&cache).unwrap().fetched_at;
+    fs::remove_file(&cache).unwrap();
+    fs::create_dir(&cache).unwrap();
+    terminal.send("r").unwrap();
+    terminal.expect("failed · s Sources").unwrap();
+    fs::remove_dir(&cache).unwrap();
+    refresh_again(&mut terminal, &cache, previous);
+    terminal.send("q").unwrap();
+    assert_eq!(finish(&mut terminal).0, 0);
 }
 
 #[test]

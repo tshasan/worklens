@@ -22,9 +22,11 @@ fn bug(id: u32, status: &str, resolution: &str, severity: &str, needinfo_from: O
 }
 
 fn snapshot(bugs: &[Value]) -> Snapshot {
+    let has_review_bug = bugs.iter().any(|bug| bug["id"] == 3);
     let raw: Raw = serde_json::from_value(json!({
         "version": 1, "fetchedAt": "2026-11-19T12:00:00Z", "me": { "email": ME, "phid": "PHID-ME" },
-        "bugs": bugs, "issues": {}, "toReview": [500], "bugRevisions": {}, "lastComments": {}, "errors": [],
+        "bugs": bugs, "issues": {}, "toReview": if has_review_bug { vec![500] } else { vec![] },
+        "bugRevisions": {}, "lastComments": {}, "errors": [],
         "revisions": [{
             "id": 500, "title": "Bug 3 - review me", "status": "needs-review", "author": "PHID-OTHER", "bug": 3,
             "modified": "2026-11-19T09:00:00Z", "reviewers": [{ "phid": "PHID-ME", "status": "added" }],

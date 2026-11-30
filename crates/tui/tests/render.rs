@@ -101,8 +101,9 @@ fn help_fits_80x24() {
     let mut a = app(80, 24);
     press(&mut a, KeyCode::Char('?'));
     let s = screen(&a);
-    assert!(s.lines().any(|l| l.contains("Keys") && l.contains("On the selected item")), "{s}");
+    assert!(s.lines().any(|l| l.contains("Keys") && l.contains("Actions")), "{s}");
     assert!(s.lines().any(|l| l.contains("Tab        Switch detail tab")), "{s}");
+    assert!(line_with(&s, "Go to On you").contains("gw"), "{s}");
     assert!(s.contains("Keys · vim too: j k l h ^d ^u gg G"), "{s}");
     let grid = line_with(&s, "gb Bugzilla");
     assert!(grid.contains("yy ID"), "go and copy sit side by side: {grid}");
@@ -325,6 +326,37 @@ fn detail_evidence_is_a_table_by_source() {
     assert!(s.lines().any(|l| l.contains("Phabricator  D321987 · needs-review")), "{s}");
 }
 
+#[test]
+fn waiting_lists_direct_reviews_first_and_labels_group_requests() {
+    let mut a = app_with_raw(220, 50, |raw| {
+        let mut direct = raw["revisions"][0].clone();
+        direct["id"] = 321988.into();
+        direct["author"] = "PHID-USER-them".into();
+        direct["title"] = "Direct request patch".into();
+        let mut group = direct.clone();
+        group["id"] = 321989.into();
+        group["bug"] = 1995009.into();
+        group["title"] = "Group request patch".into();
+        let mut critical = raw["bugs"][0].clone();
+        critical["id"] = 1995009.into();
+        critical["severity"] = "S1".into();
+        critical["flags"] = serde_json::json!([]);
+        raw["bugs"].as_array_mut().unwrap().push(critical);
+        raw["revisions"].as_array_mut().unwrap().extend([group, direct]);
+        raw["toReview"] = serde_json::json!([321988]);
+        raw["groupReview"] = serde_json::json!({ "321989": "PHID-PROJ-reviewers" });
+    });
+    press(&mut a, KeyCode::Char('1'));
+    let s = screen(&a);
+    let direct = line_with(&s, "direct review");
+    let group = line_with(&s, "group review");
+    assert!(direct.contains("D321988 Direct request patch"), "{s}");
+    assert!(group.contains("D321989 Group request patch"), "{s}");
+    assert!(s.find(direct).unwrap() < s.find(group).unwrap(), "{s}");
+    filter_to(&mut a, "D321988");
+    assert!(screen(&a).contains("Direct request patch"));
+}
+
 fn landing_app(w: u16, h: u16) -> App {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../store/fixtures/raw.json");
     let mut raw: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
@@ -516,6 +548,7 @@ fn the_popups_show_the_key_first_under_group_headings_at_80x24_and_wide() {
             popup_rows(&s).iter().map(|r| r.trim_end()).collect::<Vec<_>>(),
             [
                 "> b  Open bug 2010001 in Bugzilla",
+                "  w  Go to On you",
                 "  p  Open D360001 in Phabricator",
                 "  a  Open D360001's autoland push in Treeherder",
                 "  g  Top of the list",
@@ -1125,6 +1158,7 @@ fn settings_is_a_tab_beside_sources_and_fits_80x24() {
     );
     assert!(line_with(&s, "Sprint budget").contains("10 pts"), "{s}");
     assert!(line_with(&s, "Drift window").contains("30 days"), "{s}");
+    assert!(line_with(&s, "Refresh after").contains("0 refreshes on open"), "{s}");
     assert!(!s.contains("changed"), "defaults are not marked:\n{s}");
     assert!(
         s.contains(&format!("1–18 of {} lines · PgUp PgDn scroll", 28 + Section::COUNT)),
@@ -2001,11 +2035,7 @@ fn a_stack_split_across_sections_says_how_much_of_it_is_here() {
         })
     };
     let revisions = raw["revisions"].as_array_mut().unwrap();
-    revisions.extend([
-        rev(338973, "needs-review"),
-        rev(338971, "needs-revision"),
-        rev(338972, "needs-review"),
-    ]);
+    revisions.extend([rev(338973, "accepted"), rev(338971, "needs-revision"), rev(338972, "needs-review")]);
     raw["dependencies"] = serde_json::json!({ "parents": {
         "338972": ["PHID-DREV-338971"], "338973": ["PHID-DREV-338972"],
     }});
@@ -2020,7 +2050,12 @@ fn a_stack_split_across_sections_says_how_much_of_it_is_here() {
     update(&mut a, Msg::Resize(120, 30), now());
     press(&mut a, KeyCode::Char('4'));
     let s = screen(&a);
-    assert!(s.contains("┌ 2 of a 3-revision stack · bottom D338971"), "{s}");
+    assert!(s.contains("┌ 1 of a 3-revision stack · bottom D338971"), "{s}");
+    let details = paged(&mut a).into_iter().collect::<Vec<_>>().join("\n");
+    for member in ["D338971 · needs-revision", "D338972 · needs-review", "D338973 · accepted"] {
+        assert!(details.contains(member), "{member}: {details}");
+    }
+    assert!(a.actions().iter().any(|a| a.label == "Open D338973 in Phabricator · accepted"));
     press(&mut a, KeyCode::Char('3'));
     let s = screen(&a);
     assert!(s.contains("┌ 1 of a 3-revision stack · bottom D338971"), "{s}");

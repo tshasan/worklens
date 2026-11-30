@@ -45,7 +45,7 @@ fn status_of(raw: &Raw, id: RevId) -> Option<RevStatus> {
         .map(|r| r.status)
 }
 
-fn chain(raw: &Raw, known: &HashMap<&str, Known>, top: RevId) -> Vec<RevId> {
+fn chain(raw: &Raw, known: &HashMap<&str, Known>, top: RevId) -> Option<Vec<RevId>> {
     let mut out = vec![top];
     let mut at = top;
     while let Some(parent) = raw.dependencies.parents.get(&at).and_then(|p| p.first()) {
@@ -53,13 +53,13 @@ fn chain(raw: &Raw, known: &HashMap<&str, Known>, top: RevId) -> Vec<RevId> {
             break;
         };
         if out.contains(&k.id) {
-            break;
+            return None;
         }
         out.push(k.id);
         at = k.id;
     }
     out.reverse();
-    out
+    Some(out)
 }
 
 fn revision_of(raw: &Raw, e: &Entry) -> Option<RevId> {
@@ -67,8 +67,10 @@ fn revision_of(raw: &Raw, e: &Entry) -> Option<RevId> {
         return Some(raw.revisions[r.get()].id);
     }
     let me = raw.me.phid.as_deref()?;
-    e.revisions
+    e.placement
+        .and_then(|p| p.reason.revision())
         .iter()
+        .chain(&e.revisions)
         .map(|r| &raw.revisions[r.get()])
         .find(|r| r.author == me && open(r.status))
         .map(|r| r.id)
@@ -76,7 +78,7 @@ fn revision_of(raw: &Raw, e: &Entry) -> Option<RevId> {
 
 #[derive(Default)]
 struct Group {
-    revisions: Vec<RevId>,
+    depths: HashMap<RevId, usize>,
     members: Vec<(usize, EntryIdx)>,
 }
 
@@ -86,24 +88,39 @@ pub fn find(raw: &Raw, entries: &[Entry]) -> Vec<Stack> {
     let mut slot: HashMap<RevId, usize> = HashMap::new();
     for (i, e) in entries.iter().enumerate() {
         let Some(top) = revision_of(raw, e) else { continue };
-        let revisions = chain(raw, &known, top);
+        let Some(revisions) = chain(raw, &known, top) else { continue };
         let n = *slot.entry(revisions[0]).or_insert_with(|| {
             groups.push(Group::default());
             groups.len() - 1
         });
         let group = &mut groups[n];
         group.members.push((revisions.len(), EntryIdx::new(i)));
-        if revisions.len() > group.revisions.len() {
-            group.revisions = revisions;
+        let root = revisions[0];
+        if revisions.len() > 1 {
+            group
+                .depths
+                .extend(revisions.into_iter().enumerate().map(|(depth, id)| (id, depth)));
+        }
+        for revision in e.revisions.iter().map(|r| &raw.revisions[r.get()]) {
+            if revision.id == top || Some(revision.author.as_str()) != raw.me.phid.as_deref() || !open(revision.status) {
+                continue;
+            }
+            if let Some(siblings) = chain(raw, &known, revision.id)
+                && siblings[0] == root
+            {
+                group.depths.extend(siblings.into_iter().enumerate().map(|(depth, id)| (id, depth)));
+            }
         }
     }
     groups
         .into_iter()
-        .filter(|g| g.members.len() > 1)
+        .filter(|g| g.depths.len() > 1)
         .map(|mut g| {
             g.members.sort();
+            let mut revisions: Vec<_> = g.depths.into_iter().collect();
+            revisions.sort_unstable_by_key(|&(id, depth)| (depth, id));
             Stack {
-                revisions: g.revisions,
+                revisions: revisions.into_iter().map(|(id, _)| id).collect(),
                 entries: g.members.into_iter().map(|(_, e)| e).collect(),
             }
         })
@@ -144,6 +161,13 @@ pub fn header(s: &Snapshot, k: StackIdx) -> String {
     let bottom = stack.revisions[0];
     let status = status_of(&s.raw, bottom).map_or("status unknown", RevStatus::as_str);
     format!("Stack of {} · bottom {bottom} {status}", stack.revisions.len())
+}
+
+pub fn members<'a>(s: &'a Snapshot, e: &Entry) -> impl Iterator<Item = (RevId, Option<RevStatus>)> + 'a {
+    e.stack
+        .into_iter()
+        .flat_map(|k| s.stack(k).revisions.iter().copied())
+        .map(|id| (id, status_of(&s.raw, id)))
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]

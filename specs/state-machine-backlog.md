@@ -1,6 +1,6 @@
 # State machine reliability backlog
 
-Status: deferred at the user's request until they resume this work.
+Status: SM01–SM03 implemented. Remaining work is deferred.
 Audit date: November 6, 2026.
 
 Resolve lifecycle failures first, then make the state needed to prevent them
@@ -44,9 +44,9 @@ work even when its broader investigation ranks later.
 
 | Done | Rank | ID | Impact | Effort | Work and expected effect | Depends on |
 | --- | --- | --- | --- | --- | --- | --- |
-| [ ] | 1 | SM02 | High | S | Arm refresh from fresh cache; keep normal sessions current | — |
-| [ ] | 2 | SM01 | High | M | Reject late progress; prevent a permanently busy refresh | — |
-| [ ] | 3 | SM03 | High | M | Wake expired snoozes; bring obligations back on time | — |
+| [x] | 1 | SM02 | High | S | Arm refresh from fresh cache; keep normal sessions current | — |
+| [x] | 2 | SM01 | High | M | Reject late progress; prevent a permanently busy refresh | — |
+| [x] | 3 | SM03 | High | M | Wake expired snoozes; bring obligations back on time | — |
 | [ ] | 4 | SM04 | Medium | M | Commit settings consistently; avoid applying unsaved values | — |
 | [ ] | 5 | SM06 | Medium | M | Acknowledge the activity actually read; keep unread cues useful | — |
 | [ ] | 6 | SM05 | Medium | M | Retain touched items; reconcile upstream edits after failures | SM01 |
@@ -63,8 +63,8 @@ work even when its broader investigation ranks later.
 | [ ] | 17 | SM17 | Medium | L | Verify parser boundaries and replay; contain malformed inputs | — |
 | [ ] | 18 | SM18 | Medium | L | Consolidate conflicting rules; reduce future interpretation drift | SM10, SM11 |
 
-Start with SM02, SM01, and SM03: they address everyday freshness and visibility
-with bounded changes. SM04 through SM06 repair concrete consistency gaps.
+SM02, SM01, and SM03 address everyday freshness and visibility. SM04 through
+SM06 are the next consistency gaps to investigate.
 SM14 is a small guard against a severe but conditional failure. The broader
 persistence, evidence, and lifecycle investigations follow. SM13 builds on
 existing retry coverage; SM07 already has selection and modal regression

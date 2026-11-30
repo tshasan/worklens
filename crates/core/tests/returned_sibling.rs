@@ -108,3 +108,54 @@ fn someone_elses_needs_revision_is_not_my_turn() {
     let s = snapshot(&[rev(342404, "accepted", "PHID-ME"), rev(342405, "needs-revision", "PHID-SOMEONE")]);
     assert!(ids(&s, Section::Returned).is_empty());
 }
+
+#[test]
+fn direct_and_group_requests_on_the_same_bug_are_independently_reachable() {
+    let mut v = raw(&[
+        rev(342403, "needs-review", "PHID-SOMEONE"),
+        rev(342404, "needs-review", "PHID-SOMEONE"),
+        rev(342405, "needs-review", "PHID-SOMEONE"),
+    ]);
+    v["toReview"] = json!([342404, 342405]);
+    v["groupReview"] = json!({"342403": "PHID-GROUP", "342404": "PHID-GROUP"});
+    let s = build(v);
+    let rows: Vec<_> = s.section(Section::Waiting, false).map(|i| s.entry(i)).collect();
+    assert_eq!(rows.len(), 3);
+    let targets: Vec<_> = rows.iter().map(|e| s.next_step(e).unwrap().to_string()).collect();
+    assert_eq!(targets, ["Review D342404", "Review D342405", "Review D342403"]);
+    assert!(s.reason(rows[0]).to_string().contains("requested of you"));
+    assert!(s.reason(rows[2]).to_string().contains("requested of PHID-GROUP"));
+}
+
+#[test]
+fn a_needinfo_does_not_hide_a_direct_request() {
+    let mut v = raw(&[rev(342404, "needs-review", "PHID-SOMEONE")]);
+    v["toReview"] = json!([342404]);
+    v["bugs"][0]["flags"] = json!([{
+        "name": "needinfo", "status": "?", "requestee": ME, "setter": "aryx@mozilla.com",
+        "creation_date": "2026-11-17T12:00:00Z",
+    }]);
+    let s = build(v);
+    assert_eq!(ids(&s, Section::Waiting), ["2092358", "D342404"]);
+    let request = s.entry(s.find("D342404").unwrap());
+    assert_eq!(s.next_step(request).unwrap().to_string(), "Review D342404");
+    assert_eq!(s.bug(request.bug.unwrap()).id.0, 2092358);
+}
+
+#[test]
+fn a_single_bug_row_lists_all_its_linked_stack_members() {
+    let mut revisions = [
+        rev(342404, "accepted", "PHID-ME"),
+        rev(342405, "needs-revision", "PHID-ME"),
+        rev(342406, "needs-review", "PHID-ME"),
+        rev(342407, "needs-review", "PHID-ME"),
+    ];
+    revisions[0]["phid"] = json!("PHID-BOTTOM");
+    revisions[1]["phid"] = json!("PHID-MIDDLE");
+    let mut v = raw(&revisions);
+    v["dependencies"] = json!({"parents": {"342405": ["PHID-BOTTOM"], "342406": ["PHID-MIDDLE"]}});
+    let s = build(v);
+    let bug = s.entry(s.find("2092358").unwrap());
+    let members: Vec<_> = worklens_core::stack::members(&s, bug).map(|(id, _)| id.0).collect();
+    assert_eq!(members, [342404, 342405, 342406]);
+}

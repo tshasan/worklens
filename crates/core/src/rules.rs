@@ -361,17 +361,32 @@ fn closed_needinfo(ctx: &Ctx<'_>, e: &Entry) -> Option<Hit> {
 }
 
 fn review(ctx: &Ctx<'_>, e: &Entry) -> Option<Hit> {
-    let r = e.review?;
-    let group = ctx.raw.group_review.contains_key(&ctx.raw.revisions[r.get()].id);
-    Some(Hit {
+    e.review.map(|r| review_hit(ctx, r))
+}
+
+fn review_hit(ctx: &Ctx<'_>, r: RevIdx) -> Hit {
+    let rev = &ctx.raw.revisions[r.get()];
+    let group = ctx.raw.group_review.contains_key(&rev.id) && !ctx.raw.to_review.contains(&rev.id);
+    Hit {
         reason: if group {
             Reason::GroupReview(r)
         } else {
             Reason::ReviewRequested(r)
         },
-        since: Some(review_since(&ctx.raw.revisions[r.get()])),
+        since: Some(review_since(rev)),
         stale: false,
-    })
+    }
+}
+
+pub(crate) fn place_review(ctx: &Ctx<'_>, e: &Entry, r: RevIdx) -> Placement {
+    let hit = review_hit(ctx, r);
+    Placement {
+        section: Section::Waiting,
+        reason: hit.reason,
+        since: hit.since,
+        tier: tier_of(ctx.raw, e),
+        stale: hit.stale,
+    }
 }
 
 fn review_since(rev: &Revision) -> Timestamp {

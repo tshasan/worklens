@@ -267,7 +267,7 @@ fn group_reviews_wait_on_me_after_direct_ones() {
             (
                 "D91".into(),
                 "r?".into(),
-                "review requested on D91 by them; revision last modified 4 days ago".into()
+                "review requested of you on D91 by them; revision last modified 4 days ago".into()
             ),
             (
                 "80".into(),

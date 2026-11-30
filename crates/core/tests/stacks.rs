@@ -91,6 +91,25 @@ fn a_stack_split_across_sections_keeps_its_order_in_each() {
 }
 
 #[test]
+fn the_stack_keeps_both_branches_and_reports_the_statuses() {
+    let s = snapshot(
+        &[
+            rev(11, "accepted", ME, 1),
+            rev(12, "needs-review", ME, 2),
+            rev(13, "needs-revision", ME, 3),
+        ],
+        &parents(&[(12, 11), (13, 11)]),
+        &[],
+    );
+    let entry = s.entry(s.find("D12").unwrap());
+    let members: Vec<_> = worklens_core::stack::members(&s, entry)
+        .map(|(id, status)| (id.0, status.unwrap().as_str()))
+        .collect();
+    assert_eq!(members, [(11, "accepted"), (12, "needs-review"), (13, "needs-revision")]);
+    assert_eq!(ids(&s, Section::Returned), ["D13"]);
+}
+
+#[test]
 fn reviews_group_through_a_patch_that_is_not_in_my_queue() {
     let s = snapshot(
         &[

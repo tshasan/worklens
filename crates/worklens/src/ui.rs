@@ -11,6 +11,7 @@ use crossterm::execute;
 use futures::StreamExt as _;
 use futures::stream::FuturesUnordered;
 use jiff::Timestamp;
+use tokio::sync::mpsc;
 use worklens_core::Raw;
 use worklens_core::marks::Marks;
 use worklens_core::usage;
@@ -22,6 +23,26 @@ use crate::config::Config;
 type Job<'a> = Pin<Box<dyn Future<Output = Msg> + 'a>>;
 
 type Child = Pin<Box<dyn Future<Output = Option<Msg>>>>;
+
+struct Refresh {
+    result: Job<'static>,
+    progress: Option<mpsc::Receiver<String>>,
+}
+
+async fn next_refresh(job: &mut Option<Refresh>) -> Msg {
+    let refresh = job.as_mut().expect("guarded by the precondition");
+    let result = if let Some(progress) = &mut refresh.progress {
+        tokio::select! {
+            biased;
+            result = &mut refresh.result => result,
+            Some(text) = progress.recv() => return Msg::Progress(text),
+        }
+    } else {
+        (&mut refresh.result).await
+    };
+    *job = None;
+    result
+}
 
 pub fn run(cfg: &Config, cached: bool) -> anyhow::Result<()> {
     let raw = cache_file().and_then(|p| read_raw(&p).ok());
@@ -71,8 +92,7 @@ async fn event_loop(mut app: App, cfg: &Config, mut saved: Marks) -> anyhow::Res
     let size = terminal.size()?;
     app.size = (size.width, size.height);
     let mut events = EventStream::new();
-    let (progress_tx, mut progress) = tokio::sync::mpsc::channel::<String>(16);
-    let mut job: Option<Job<'_>> = None;
+    let mut job = None;
     let mut checks: Option<Job<'_>> = None;
     let mut children: FuturesUnordered<Child> = FuturesUnordered::new();
     let mut tick = tokio::time::interval(Duration::from_millis(100));
@@ -86,11 +106,18 @@ async fn event_loop(mut app: App, cfg: &Config, mut saved: Marks) -> anyhow::Res
                     Effect::Quit => return Ok(()),
                     Effect::Refresh if job.is_none() => {
                         with_secrets(&full, cfg, &mut sources);
-                        job = Some(Box::pin(fetch(sources.clone(), progress_tx.clone())));
+                        let (progress_tx, progress) = mpsc::channel(16);
+                        job = Some(Refresh {
+                            result: Box::pin(fetch(sources.clone(), progress_tx)),
+                            progress: Some(progress),
+                        });
                     }
                     Effect::Refetch(items) if job.is_none() => {
                         with_secrets(&full, cfg, &mut sources);
-                        job = Some(Box::pin(refetch(sources.clone(), items)));
+                        job = Some(Refresh {
+                            result: Box::pin(refetch(sources.clone(), items)),
+                            progress: None,
+                        });
                     }
                     Effect::SaveSetting { setting, done } => match crate::setup::save_setting(&app.prefs, setting) {
                         Ok(()) => {
@@ -148,10 +175,7 @@ async fn event_loop(mut app: App, cfg: &Config, mut saved: Marks) -> anyhow::Res
                     Some(Err(e)) => return Err(e.into()),
                     None => return Ok(()),
                 },
-                msg = async { job.as_mut().expect("guarded by the precondition").await }, if job.is_some() => {
-                    job = None;
-                    msg
-                }
+                msg = next_refresh(&mut job), if job.is_some() => msg,
                 msg = async { checks.as_mut().expect("guarded by the precondition").await }, if checks.is_some() => {
                     checks = None;
                     msg
@@ -160,7 +184,6 @@ async fn event_loop(mut app: App, cfg: &Config, mut saved: Marks) -> anyhow::Res
                     Some(msg) => msg,
                     None => continue,
                 },
-                Some(text) = progress.recv() => Msg::Progress(text),
                 _ = tick.tick() => Msg::Tick,
             };
             pending.extend(update(&mut app, msg, Timestamp::now()));
@@ -199,7 +222,7 @@ fn apply_setting(app: &mut App, sources: &mut worklens_sources::Config, setting:
     }
 }
 
-async fn fetch(cfg: worklens_sources::Config, progress: tokio::sync::mpsc::Sender<String>) -> Msg {
+async fn fetch(cfg: worklens_sources::Config, progress: mpsc::Sender<String>) -> Msg {
     let result = async {
         let http = worklens_sources::Http::new()?;
         let previous = cache_file().and_then(|path| read_raw(&path).ok());

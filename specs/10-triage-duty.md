@@ -10,6 +10,28 @@ Reconsider only after daily use identifies a recurring decision the current
 tool cannot help with. The original proposal below is retained for context,
 not as an agent task. SPEC.md supersedes its implementation instructions.
 
+## Validation
+
+- The [BMO Product API](https://bmo.readthedocs.io/en/latest/api/core/v1/product.html#get-product)
+  documents `components.triage_owner` as a Bugzilla login. An anonymous
+  `GET /rest/product` request for `Core` returned the field for all 164
+  components in the response. Authenticated and restricted products were
+  outside this check.
+- [Firefox triage policy](https://firefox-source-docs.mozilla.org/bug-mgmt/policies/triage-bugzilla.html)
+  asks triagers to set severity and makes priority optional. The
+  [BugBot severity reminder](https://github.com/mozilla/bugbot/blob/master/bugbot/rules/workflow/no_severity_nag.py)
+  starts from open defects with severity `--` or `n/a`, then applies further
+  filters for reminders, including inactivity, age and component changes.
+  It looks up rotating triagers and excludes bugs with the
+  [`meta` keyword](https://github.com/mozilla/bugbot/blob/master/bugbot/bzcleaner.py).
+  The archived priority filter below does not match that rule.
+- If this work resumes, start with **Defects missing severity** for
+  components whose recorded owner matches the user's Bugzilla login. Show
+  open defects with severity `--` or `n/a`, exclude `meta`, order by
+  creation time, and open the bug in Bugzilla. That is an incoming work
+  queue; matching BugBot's reminder recipients and timing would be a
+  separate requirement.
+
 ## Archived proposal
 
 ## Problem Statement
